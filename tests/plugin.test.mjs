@@ -132,15 +132,17 @@ test("options contract: R18 defaults when ctx.options is undefined or null", () 
   assert.deepEqual(parseOptions(null), { ...OPTIONS_DEFAULTS });
 });
 
+// `interval: 2500` exercises pass-through of a value at or above the floor
+// (AzDO #2854); sub-floor values clamp instead (see the interval floor test).
 test("options contract: all four options overridable", () => {
   assert.deepEqual(
     parseOptions({
       enabled: true,
       keyword: "keep going",
-      interval: 250,
+      interval: 2500,
       maxChecks: 2,
     }),
-    { enabled: true, keyword: "keep going", interval: 250, maxChecks: 2 }
+    { enabled: true, keyword: "keep going", interval: 2500, maxChecks: 2 }
   );
 });
 
@@ -148,11 +150,26 @@ test("options contract: unknown option key fails fast", () => {
   assert.throws(() => parseOptions({ enable: true }), /unknown plugin option "enable"/);
 });
 
+// AzDO #2854: the interval floor. A configured interval below 1000ms
+// (including 0, negative integers, and non-numeric garbage) clamps to the
+// floor; values at or above the floor pass through unchanged; a missing
+// value keeps the declared default (10000).
+test("options contract: interval floor clamps degenerate values to 1000ms (AzDO #2854)", () => {
+  assert.equal(parseOptions({ interval: 0 }).interval, 1000);
+  assert.equal(parseOptions({ interval: 250 }).interval, 1000);
+  assert.equal(parseOptions({ interval: -5 }).interval, 1000);
+  assert.equal(parseOptions({ interval: "garbage" }).interval, 1000);
+  assert.equal(parseOptions({ interval: 2500 }).interval, 2500);
+  assert.equal(parseOptions({}).interval, OPTIONS_DEFAULTS.interval);
+});
+
 test("options contract: invalid values fail fast", () => {
   assert.throws(() => parseOptions({ enabled: "yes" }), /option "enabled" must be a boolean/);
   assert.throws(() => parseOptions({ keyword: "" }), /option "keyword" must be a string/);
-  assert.throws(() => parseOptions({ interval: -1 }), /option "interval" must be an integer >= 0/);
-  assert.throws(() => parseOptions({ interval: 1.5 }), /option "interval" must be an integer >= 0/);
+  // Sub-floor interval values clamp to the floor instead of throwing
+  // (AzDO #2854); the strict integer contract still applies at or above the
+  // floor, so a non-integer pass-through value fails the parse.
+  assert.throws(() => parseOptions({ interval: 2500.5 }), /option "interval" must be an integer >= 1000/);
   assert.throws(() => parseOptions({ maxChecks: 0 }), /option "maxChecks" must be an integer >= 1/);
   assert.throws(() => parseOptions("nope"), /plugin options must be an object/);
 });
@@ -216,14 +233,14 @@ test("idle after compaction: prompt submitted exactly once", async () => {
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, contextSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => assistantFinished("stop"),
     });
     const dispose = await plugin.setup(ctx);
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle();
+    await settle(1200); // first poll fires at the 1000ms floor
 
     // A second idle for the same (now disarmed) cycle must not re-submit.
     stream.push(IDLE());
@@ -250,7 +267,7 @@ test("idle without compaction: no prompt", async () => {
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, contextSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => assistantFinished("stop"),
     });
     const dispose = await plugin.setup(ctx);
@@ -272,7 +289,7 @@ test("compaction failed: no prompt", async () => {
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => assistantFinished("stop"),
     });
     const dispose = await plugin.setup(ctx);
@@ -295,14 +312,14 @@ test("new user input after model stopped: abort, no prompt", async () => {
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => userLast(),
     });
     const dispose = await plugin.setup(ctx);
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle();
+    await settle(1200);
     assert.equal(promptSpy.calls.length, 0);
     assert.ok(
       capture.logs.some((line) => line.includes("ABORT") && line.includes("new user input")),
@@ -318,14 +335,14 @@ test("session resumed busy before poll: abort, no prompt", async () => {
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 30, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => assistantFinished("stop"),
     });
     const dispose = await plugin.setup(ctx);
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    stream.push(STATUS_BUSY()); // processed well before the 30ms first poll
+    stream.push(STATUS_BUSY()); // processed well before the 1000ms first poll
     await settle(80);
     assert.equal(promptSpy.calls.length, 0);
     assert.ok(
@@ -343,7 +360,7 @@ test("transient not-ready state: polls again, then submits when ready", async ()
   try {
     const contextSpy = { calls: 0 };
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 3 },
+      options: { enabled: true, interval: 1000, maxChecks: 3 },
       context: async () => {
         contextSpy.calls += 1;
         return contextSpy.calls === 1 ? assistantUnfinished() : assistantFinished("stop");
@@ -353,7 +370,7 @@ test("transient not-ready state: polls again, then submits when ready", async ()
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle();
+    await settle(2300); // two polls at the 1000ms floor (ticks 1 and 2)
     assert.equal(promptSpy.calls.length, 1);
     assert.equal(contextSpy.calls, 2, "first poll not ready, second poll submitted");
     assert.ok(
@@ -371,7 +388,7 @@ test("maxChecks exhaustion: gives up, logs, never prompts", async () => {
   try {
     const contextSpy = { calls: 0 };
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 2 },
+      options: { enabled: true, interval: 1000, maxChecks: 2 },
       context: async () => {
         contextSpy.calls += 1;
         return assistantUnfinished();
@@ -381,7 +398,7 @@ test("maxChecks exhaustion: gives up, logs, never prompts", async () => {
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle(60);
+    await settle(2300); // both maxChecks polls fire at 1000ms and 2000ms
 
     assert.equal(contextSpy.calls, 2, "exactly maxChecks polls ran");
     assert.equal(promptSpy.calls.length, 0);
@@ -404,7 +421,9 @@ test("maxChecks exhaustion: gives up, logs, never prompts", async () => {
 test("interval polling honored: polls are spaced by the configured interval", async () => {
   const capture = captureLogs();
   try {
-    const interval = 20;
+    // The smallest floor-legal configured interval (AzDO #2854): spacing is
+    // still honored by the configured value itself.
+    const interval = 1000;
     const maxChecks = 3;
     const contextSpy = { calls: 0 };
     const { ctx, promptSpy, stream } = makeCtx({
@@ -419,7 +438,7 @@ test("interval polling honored: polls are spaced by the configured interval", as
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle(120);
+    await settle(3400);
 
     const elapsed = Date.now() - start;
     assert.equal(contextSpy.calls, maxChecks, "one readiness poll per check");
@@ -434,6 +453,35 @@ test("interval polling honored: polls are spaced by the configured interval", as
   }
 });
 
+// AzDO #2854: the floor is live in the real setup path, not just in
+// parseOptions. A configured interval of 0 must resolve to the 1000ms floor
+// (visible in the enabled log) and the poll loop must still submit exactly
+// once at that floor spacing.
+test("interval floor through setup: interval 0 clamps to 1000ms and the poll honors it (AzDO #2854)", async () => {
+  const capture = captureLogs();
+  try {
+    const { ctx, promptSpy, contextSpy, stream } = makeCtx({
+      options: { enabled: true, interval: 0, maxChecks: 5 },
+      context: async () => assistantFinished("stop"),
+    });
+    const dispose = await plugin.setup(ctx);
+    stream.push(COMPACT_STARTED());
+    stream.push(COMPACT_ENDED());
+    stream.push(IDLE());
+    await settle(1200); // past the 1000ms floor: the first poll must have run
+
+    assert.ok(
+      capture.logs.some((line) => line.includes("interval=1000ms")),
+      "resolved interval logged as the 1000ms floor"
+    );
+    assert.equal(promptSpy.calls.length, 1);
+    assert.equal(contextSpy.calls.length, 1);
+    dispose();
+  } finally {
+    capture.restore();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Guards (SPIKE-2.2 amendment 9)
 // ---------------------------------------------------------------------------
@@ -442,7 +490,7 @@ test("prompt-submission failure is loud and does not kill the event stream", asy
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => assistantFinished("stop"),
       prompt: async () => {
         throw new Error("session service unavailable");
@@ -452,7 +500,7 @@ test("prompt-submission failure is loud and does not kill the event stream", asy
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle();
+    await settle(1200); // the loud prompt failure happens at the first poll
 
     assert.equal(promptSpy.calls.length, 1);
     assert.ok(
@@ -482,7 +530,7 @@ test("malformed events and transcript read failures are guarded, stream continue
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 1, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => {
         throw new Error("transient store error");
       },
@@ -492,7 +540,7 @@ test("malformed events and transcript read failures are guarded, stream continue
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
     stream.push(IDLE());
-    await settle();
+    await settle(1200); // the guarded transcript failure happens at the first poll
 
     assert.equal(promptSpy.calls.length, 0);
     assert.ok(
@@ -528,7 +576,7 @@ test("dispose aborts the event subscription and clears pollers", async () => {
   const capture = captureLogs();
   try {
     const { ctx, promptSpy, contextSpy, stream } = makeCtx({
-      options: { enabled: true, interval: 30, maxChecks: 5 },
+      options: { enabled: true, interval: 1000, maxChecks: 5 },
       context: async () => assistantFinished("stop"),
     });
     const dispose = await plugin.setup(ctx);
@@ -536,7 +584,7 @@ test("dispose aborts the event subscription and clears pollers", async () => {
 
     stream.push(COMPACT_STARTED());
     stream.push(COMPACT_ENDED());
-    stream.push(IDLE()); // poller now pending at +30ms
+    stream.push(IDLE()); // poller now pending at +1000ms (the floor)
     await settle(5);
     dispose();
 
@@ -545,8 +593,9 @@ test("dispose aborts the event subscription and clears pollers", async () => {
     await settle(10);
     assert.equal(stream.finallyRun, true, "subscription generator finalizer ran on abort");
 
-    // Wait past the pending poll tick: it must never fire after dispose.
-    await settle(80);
+    // Wait past the pending poll tick (the 1000ms floor): it must never fire
+    // after dispose.
+    await settle(1200);
     assert.equal(contextSpy.calls.length, 0, "pending poll cleared by dispose");
     assert.equal(promptSpy.calls.length, 0);
 
