@@ -8,6 +8,10 @@
 //
 // Config contract (RATIFICATIONS.md R18, defaults): { enabled: false,
 // keyword: "continue", interval: 10000, maxChecks: 5 } read from ctx.options.
+// The interval resolves through a fail-safe floor (AzDO #2854): a configured
+// interval below 1000ms (0, a negative integer, or non-numeric garbage)
+// clamps to the floor; values at or above the floor pass through unchanged;
+// the default stays the declared 10000.
 //
 // The interval polling loop is the ratified design: each interval wait spaces
 // two readiness checks of session state (transcript + compaction markers +
@@ -30,6 +34,11 @@
 const ID = "opencode-auto-continue";
 const LOG_PREFIX = `[${ID}]`;
 
+// Interval floor (AzDO #2854): the poll interval must never resolve below
+// 1000ms. A degenerate configured value resolves to this floor instead of
+// reaching the poll loop, so no config can drive a hot readiness-poll spin.
+export const INTERVAL_FLOOR_MS = 1000;
+
 export const OPTIONS_DEFAULTS = Object.freeze({
   enabled: false,
   keyword: "continue",
@@ -40,13 +49,40 @@ export const OPTIONS_DEFAULTS = Object.freeze({
 const OPTION_SPECS = {
   enabled: { type: "boolean" },
   keyword: { type: "string", minLength: 1 },
-  interval: { type: "integer", min: 0 },
+  interval: { type: "integer", floor: INTERVAL_FLOOR_MS },
   maxChecks: { type: "integer", min: 1 },
 };
 
-// Fail-fast options parsing: reject invalid values and unknown keys instead of
-// silently running on defaults (a typo'd config key would otherwise disable
-// the feature invisibly).
+// Resolve one configured interval against INTERVAL_FLOOR_MS (AzDO #2854).
+// Degenerate values (0, negative integers, non-numeric garbage, NaN and
+// other non-finite numbers) clamp to the floor: the floor wins below 1000ms
+// and garbage config must neither break setup nor reach the poll loop.
+// Values at or above the floor pass through unchanged and keep the strict
+// integer contract (a non-integer at or above the floor still fails the
+// parse). A missing value never reaches this resolver: parseOptions applies
+// the declared default first.
+export function resolveIntervalFloor(value) {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < INTERVAL_FLOOR_MS
+  ) {
+    return INTERVAL_FLOOR_MS;
+  }
+  if (!Number.isInteger(value)) {
+    throw new Error(
+      `${LOG_PREFIX}: option "interval" must be an integer >= ${INTERVAL_FLOOR_MS}`
+    );
+  }
+  return value;
+}
+
+// Fail-fast options parsing: reject invalid values and unknown keys instead
+// of silently running on defaults (a typo'd config key would otherwise
+// disable the feature invisibly). The one fail-safe exception is the
+// interval floor (AzDO #2854): a degenerate configured interval clamps to
+// INTERVAL_FLOOR_MS instead of failing the parse, so garbage config can
+// neither break setup nor drive a hot poll loop.
 export function parseOptions(raw) {
   if (raw === undefined || raw === null) return { ...OPTIONS_DEFAULTS };
   if (typeof raw !== "object" || Array.isArray(raw)) {
@@ -74,6 +110,12 @@ export function parseOptions(raw) {
         );
       }
     } else if (spec.type === "integer") {
+      if (spec.floor !== undefined) {
+        // Interval floor (AzDO #2854): degenerate configured values clamp
+        // to the floor instead of failing the parse (resolveIntervalFloor).
+        out[key] = resolveIntervalFloor(value);
+        continue;
+      }
       if (!Number.isInteger(value) || value < spec.min) {
         throw new Error(
           `${LOG_PREFIX}: option "${key}" must be an integer >= ${spec.min}`

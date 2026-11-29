@@ -59,13 +59,16 @@ with the session ID and reason.
 ## Configuration
 
 Plugin options are read from `ctx.options` (the object form in the `plugins` array
-of `opencode.jsonc`). Unknown option keys and invalid values fail fast.
+of `opencode.jsonc`). Unknown option keys and invalid values fail fast, with one
+fail-safe exception: the interval floor (AzDO #2854). A configured `interval`
+below 1000ms (including 0, negative values, or non-numeric garbage) clamps to
+1000ms; values at or above 1000ms pass through unchanged.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Master switch. The plugin is a logged no-op when off. |
 | `keyword` | `"continue"` | Prompt text submitted as the continuation. |
-| `interval` | `10000` | Milliseconds between readiness polls. |
+| `interval` | `10000` | Milliseconds between readiness polls. Clamped to a 1000ms floor. |
 | `maxChecks` | `5` | Poll budget per compaction cycle before giving up. |
 
 ```jsonc
