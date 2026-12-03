@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] - 2026-12-03
+
+### Fixed
+
+- the hook installer skips the packed/install context (the .git guard) (#12)
+
 ## [1.1.0] - 2026-11-28
 
 ### Added
