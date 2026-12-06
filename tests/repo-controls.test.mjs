@@ -117,6 +117,36 @@ function jobSteps(workflow) {
     .slice(1);
 }
 
+/** Lines of one job (`  id:` up to the next job), comments included. */
+function jobLinesOf(workflow, id) {
+  const jobs = topLevelBlock(workflow, "jobs");
+  const start = jobs.findIndex((line) => line.trimEnd() === `  ${id}:`);
+  if (start === -1) return [];
+  const end = jobs.findIndex((line, index) => index > start && /^ {2}[A-Za-z0-9_-]+:\s*$/.test(line));
+  return jobs.slice(start + 1, end === -1 ? undefined : end);
+}
+
+/** The raw text blocks of one job's steps. */
+function stepsOf(jobLines) {
+  const body = jobLines.join("\n");
+  const stepsAt = body.search(/^ {4}steps:\s*$/m);
+  if (stepsAt === -1) return [];
+  return body
+    .slice(stepsAt)
+    .split(/^ {6}- /m)
+    .slice(1);
+}
+
+/** Non-comment lines that set `if:` or `continue-on-error:` at any depth. */
+function gatingKeys(text) {
+  return code(text.split("\n")).filter((line) => /^\s*(- )?(if|continue-on-error):/.test(line));
+}
+
+/** The `run:` command of a step block, when it is a single-line command. */
+function runCommand(step) {
+  return /^\s*run: (.+?)\s*$/m.exec(step)?.[1];
+}
+
 /** Workflow files in this repository. */
 function workflowFiles() {
   return readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort();
@@ -172,6 +202,18 @@ describe("CODEOWNERS routes every path, and the guarded baseline paths explicitl
     const rules = parseCodeowners();
     assert.equal(rules.filter((rule) => rule.pattern === "*").length, 1);
     assert.equal(rules[0]?.pattern, "*");
+  });
+
+  test("the comment's ordering claim holds: the broader /scripts/ rule comes before the narrower /scripts/security/ rule", () => {
+    const patterns = parseCodeowners().map((rule) => rule.pattern);
+    assert.ok(patterns.indexOf("/scripts/") !== -1 && patterns.indexOf("/scripts/security/") !== -1);
+    assert.ok(patterns.indexOf("/scripts/") < patterns.indexOf("/scripts/security/"));
+  });
+
+  test("the file states the ordering rule it relies on (last match wins, default first)", () => {
+    const text = readFileSync(codeownersPath, "utf8");
+    assert.match(text, /The last matching pattern wins, so the\n# default comes first/);
+    assert.match(text, /The security kit\n# below is narrower than \/scripts\/ and so comes after it\./);
   });
 
   for (const guarded of guardedPaths) {
@@ -246,6 +288,12 @@ describe("pull request template carries the verdict gate", () => {
     });
   }
 
+  for (const label of fillInLabels) {
+    test(`the fill-in label ${label} is its own bullet-list line`, () => {
+      assert.match(gate(), new RegExp(`^- ${label.replace(/[()]/g, "\\$&")}`, "m"));
+    });
+  }
+
   test("does not invent a marker syntax", () => {
     const template = readTemplate();
     assert.notEqual(template, "");
@@ -298,6 +346,25 @@ describe("README documents the repository controls without overstating them", ()
       assert.ok(readmeSection().includes(`\`${check}\``));
     });
   }
+
+  test("pins the README's own gate wording: process policy, the five-judge stays-draft sentence, and prior verdicts voided", () => {
+    const text = readmeSection();
+    assert.match(text, /This is process policy:/);
+    assert.ok(
+      text.includes(
+        "A PR stays draft until the code, test, doc, security, and changes-manifest judge verdicts all cover the current head.",
+      ),
+    );
+    assert.ok(text.includes("Any new commit voids prior verdicts."));
+    assert.ok(text.includes("The marker registry is declared by the repository owner, not by this repository."));
+  });
+
+  test("the README does not say which checks are required, and says so", () => {
+    const text = readmeSection();
+    assert.ok(text.includes("This list does not say which of them are required."));
+    assert.equal((text.match(/technically enforced/g) ?? []).length, 1, "enforcement may be mentioned only in the settings sentence");
+    assert.doesNotMatch(text, /\b(is|are) (a )?required checks?\b|\bis enforced\b|\bare enforced\b/i);
+  });
 
   test("says the list covers only this repository's workflows and that some checks are skipped by design", () => {
     const text = readmeSection();
@@ -383,6 +450,48 @@ describe("CI actually runs this test file", () => {
   });
 });
 
+describe("the CI test command is exact and cannot be skipped or masked", () => {
+  const exactNodeTest = /^node --test( tests\/\S+\.test\.mjs)+$/;
+  const wired = [
+    { file: "ci.yml", job: "test" },
+    { file: "main-validation.yml", job: "validate" },
+  ];
+  const testStep = ({ file, job }) => {
+    const steps = stepsOf(jobLinesOf(readFileSync(path.join(workflowDir, file), "utf8"), job)).filter((step) =>
+      /node --test/.test(step),
+    );
+    assert.equal(steps.length, 1, `${file} job ${job} must have exactly one node --test step`);
+    return steps[0];
+  };
+
+  for (const target of wired) {
+    test(`${target.file} job ${target.job}: the node --test command matches exactly, with no || true, ;, or &&`, () => {
+      const command = runCommand(testStep(target));
+      assert.ok(command, "node --test step has no single-line run command");
+      assert.match(command, exactNodeTest);
+      assert.doesNotMatch(command, /\|\||;|&&/);
+    });
+
+    test(`${target.file} job ${target.job}: the node --test step has no continue-on-error and no if`, () => {
+      assert.deepEqual(gatingKeys(testStep(target)), []);
+    });
+  }
+
+  test("ci.yml: the test job has no continue-on-error and no if at job level or on any of its steps", () => {
+    assert.ok(jobLinesOf(readFileSync(path.join(workflowDir, "ci.yml"), "utf8"), "test").length > 0);
+    assert.deepEqual(gatingKeys(jobLinesOf(readFileSync(path.join(workflowDir, "ci.yml"), "utf8"), "test").join("\n")), []);
+  });
+
+  test("main-validation.yml: the validate job has no continue-on-error, and its only if is the skip-check release gate", () => {
+    const lines = jobLinesOf(readFileSync(path.join(workflowDir, "main-validation.yml"), "utf8"), "validate");
+    assert.ok(lines.length > 0);
+    assert.deepEqual(
+      gatingKeys(lines.join("\n")).map((line) => line.trim()),
+      ["if: needs.skip-check.outputs.should_skip != 'true'"],
+    );
+  });
+});
+
 describe("actionlint workflow reports on every pull request and runs a pinned, verified tool", () => {
   const readWorkflow = () => readFileSync(workflowPath, "utf8");
 
@@ -422,6 +531,14 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
   test("the actionlint job body has no job-level permissions key", () => {
     const jobLines = topLevelBlock(readWorkflow(), "jobs");
     assert.equal(jobLines.filter((line) => /^ {4}permissions:/.test(line)).length, 0);
+  });
+
+  test("neither the job nor any step has continue-on-error or if", () => {
+    const lines = jobLinesOf(readWorkflow(), "actionlint");
+    assert.ok(lines.length > 0);
+    assert.ok(stepsOf(lines).length >= 3, "expected checkout, install, and run steps");
+    assert.deepEqual(gatingKeys(lines.join("\n")), []);
+    assert.deepEqual(gatingKeys(readWorkflow()), []);
   });
 
   test("has exactly one job with id actionlint, with no name and no if", () => {
