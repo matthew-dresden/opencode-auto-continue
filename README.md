@@ -121,6 +121,9 @@ never silently swallowed, and never rethrown into the subscription drain loop
   (`node --check`), build artifact check (`npm pack --dry-run`), behavioral tests
   (`node --test`), license/NOTICE compliance, tarball allowlist and secret-leak
   gates, package.json version immutability.
+- `.github/workflows/actionlint.yml` — `actionlint` lints every workflow file with
+  a pinned, digest-verified actionlint release. It runs on every pull request with
+  no path filter, so its check always reports.
 - `.github/workflows/main-validation.yml` — on push to main: full validation,
   then an automated release PR that bumps package.json and CHANGELOG.md.
 - `.github/workflows/tag-release.yml` — tags release commits and creates the
@@ -129,6 +132,12 @@ never silently swallowed, and never rethrown into the subscription drain loop
   intentionally unset.
 - `.github/workflows/automerge.yml` — enables squash auto-merge on pull
   requests; branch protection rules gate the actual merge.
+
+## Repository controls
+
+- **CODEOWNERS** (`.github/CODEOWNERS`): `@matthew-dresden` owns every path (`*`) and has explicit rules for these guarded paths: `.github/`, `package.json`, `ci/`, `scripts/`, `.gitleaks.toml`, `githooks/`, and `scripts/security/`. CODEOWNERS routes review requests to the owner (GitHub does not request a review from a pull request's own author); the security kit is described in [`scripts/security/README.md`](./scripts/security/README.md). It blocks a merge only when "Require review from Code Owners" is enabled in branch protection, a setting configured outside this repository's files. A test (`tests/repo-controls.test.mjs`) fails if an explicit rule names a path that no longer exists.
+- **Pull request template** (`.github/PULL_REQUEST_TEMPLATE.md`): the verdict gate. A PR stays draft until the code, test, doc, security, and changes-manifest judge verdicts all cover the current head. Any new commit voids prior verdicts. This is process policy: a merge needs a registered verdict-marker approval from an authorized actor plus green required checks, never green CI alone. The marker registry is declared by the repository owner, not by this repository.
+- **Status checks this repository's workflows report on pull requests**: `pr-title`, `lint`, `build`, `test`, `license-check`, `tarball-check`, and `version-immutability` (from `.github/workflows/ci.yml`; `version-immutability` is skipped for release-bot PRs), `gitleaks full-history scan` (from `.github/workflows/security.yml`), `actionlint` (from `.github/workflows/actionlint.yml`, which runs on every pull request with no path filter so it always reports), and `enable-automerge` and `dependabot-auto-merge` (from `.github/workflows/automerge.yml` and `.github/workflows/dependabot-auto-merge.yml`; each is skipped unless its author and draft conditions match). Which checks are required, and whether a verdict approval is technically enforced, is configured in the repository's branch protection settings, not by this repository's files.
 
 ## Clean-room statement
 
