@@ -290,7 +290,7 @@ describe("pull request template carries the verdict gate", () => {
 
   for (const label of fillInLabels) {
     test(`the fill-in label ${label} is its own bullet-list line`, () => {
-      assert.match(gate(), new RegExp(`^- ${label.replace(/[()]/g, "\\$&")}`, "m"));
+      assert.ok(gate().split("\n").some((line) => line.startsWith(`- ${label}`)));
     });
   }
 
