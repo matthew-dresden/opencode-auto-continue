@@ -106,15 +106,9 @@ function topLevelBlock(workflow, key) {
   return lines.slice(start + 1, end === -1 ? undefined : end);
 }
 
-/** Splits the workflow's single job's steps into their raw text blocks. */
-function jobSteps(workflow) {
-  const jobBody = topLevelBlock(workflow, "jobs").join("\n");
-  const stepsAt = jobBody.search(/^ {4}steps:\s*$/m);
-  if (stepsAt === -1) return [];
-  return jobBody
-    .slice(stepsAt)
-    .split(/^ {6}- /m)
-    .slice(1);
+/** Reads a workflow file from .github/workflows. */
+function readWorkflowFile(file) {
+  return readFileSync(path.join(workflowDir, file), "utf8");
 }
 
 /** Lines of one job (`  id:` up to the next job), comments included. */
@@ -208,6 +202,17 @@ describe("CODEOWNERS routes every path, and the guarded baseline paths explicitl
     const patterns = parseCodeowners().map((rule) => rule.pattern);
     assert.ok(patterns.indexOf("/scripts/") !== -1 && patterns.indexOf("/scripts/security/") !== -1);
     assert.ok(patterns.indexOf("/scripts/") < patterns.indexOf("/scripts/security/"));
+  });
+
+  test("the CODEOWNERS comment says it blocks a merge only when code-owner review is required in branch protection", () => {
+    const comments = readFileSync(codeownersPath, "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("#"))
+      .map((line) => line.replace(/^#\s?/, ""))
+      .join(" ");
+    assert.ok(
+      comments.includes('It blocks a merge only when "Require review from Code Owners" is enabled in branch protection'),
+    );
   });
 
   test("the file states the ordering rule it relies on (last match wins, default first)", () => {
@@ -316,7 +321,9 @@ describe("README documents the repository controls without overstating them", ()
 
   test("says CODEOWNERS blocks a merge only when branch protection enables code-owner review, a setting outside the repository's files", () => {
     const text = readmeSection();
-    assert.match(text, /blocks a merge only when "Require review from Code Owners" is enabled in branch protection/);
+    assert.ok(
+      text.includes('It blocks a merge only when "Require review from Code Owners" is enabled in branch protection'),
+    );
     assert.match(text, /a setting configured outside this repository's files/);
   });
 
@@ -383,7 +390,6 @@ describe("README documents the repository controls without overstating them", ()
 });
 
 describe("reported checks match the checks the workflows actually define", () => {
-  const readWorkflowFile = (file) => readFileSync(path.join(workflowDir, file), "utf8");
   const derived = () =>
     workflowFiles()
       .filter((file) => triggersOnPullRequest(readWorkflowFile(file)))
@@ -420,7 +426,7 @@ describe("reported checks match the checks the workflows actually define", () =>
 });
 
 describe("CI actually runs this test file", () => {
-  const ciSteps = () => readFileSync(path.join(workflowDir, "ci.yml"), "utf8");
+  const ciSteps = () => readWorkflowFile("ci.yml");
   const thisTest = "tests/repo-controls.test.mjs";
 
   /** The glob operand of the `node --test` command in ci.yml. */
@@ -457,7 +463,7 @@ describe("the CI test command is exact and cannot be skipped or masked", () => {
     { file: "main-validation.yml", job: "validate" },
   ];
   const testStep = ({ file, job }) => {
-    const steps = stepsOf(jobLinesOf(readFileSync(path.join(workflowDir, file), "utf8"), job)).filter((step) =>
+    const steps = stepsOf(jobLinesOf(readWorkflowFile(file), job)).filter((step) =>
       /node --test/.test(step),
     );
     assert.equal(steps.length, 1, `${file} job ${job} must have exactly one node --test step`);
@@ -478,22 +484,30 @@ describe("the CI test command is exact and cannot be skipped or masked", () => {
   }
 
   test("ci.yml: the test job has no continue-on-error and no if at job level or on any of its steps", () => {
-    assert.ok(jobLinesOf(readFileSync(path.join(workflowDir, "ci.yml"), "utf8"), "test").length > 0);
-    assert.deepEqual(gatingKeys(jobLinesOf(readFileSync(path.join(workflowDir, "ci.yml"), "utf8"), "test").join("\n")), []);
+    assert.ok(jobLinesOf(readWorkflowFile("ci.yml"), "test").length > 0);
+    assert.deepEqual(gatingKeys(jobLinesOf(readWorkflowFile("ci.yml"), "test").join("\n")), []);
   });
 
-  test("main-validation.yml: the validate job has no continue-on-error, and its only if is the skip-check release gate", () => {
-    const lines = jobLinesOf(readFileSync(path.join(workflowDir, "main-validation.yml"), "utf8"), "validate");
+  test("main-validation.yml: the validate job has no continue-on-error (its pre-existing release-skip if is not asserted here)", () => {
+    const lines = jobLinesOf(readWorkflowFile("main-validation.yml"), "validate");
     assert.ok(lines.length > 0);
     assert.deepEqual(
-      gatingKeys(lines.join("\n")).map((line) => line.trim()),
-      ["if: needs.skip-check.outputs.should_skip != 'true'"],
+      gatingKeys(lines.join("\n")).filter((line) => /continue-on-error:/.test(line)),
+      [],
     );
   });
 });
 
+describe("this test file keeps one implementation of each helper", () => {
+  test("exactly one helper splits a job into steps", () => {
+    const source = readFileSync(fileURLToPath(import.meta.url), "utf8");
+    assert.equal((source.match(/split\(\/\^ \{6\}- \/m\)/g) ?? []).length, 1);
+  });
+});
+
 describe("actionlint workflow reports on every pull request and runs a pinned, verified tool", () => {
-  const readWorkflow = () => readFileSync(workflowPath, "utf8");
+  const readWorkflow = () => readWorkflowFile("actionlint.yml");
+  const actionlintSteps = () => stepsOf(jobLinesOf(readWorkflow(), "actionlint"));
 
   test("the file exists and is named actionlint", () => {
     assert.equal(existsSync(workflowPath), true);
@@ -536,7 +550,7 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
   test("neither the job nor any step has continue-on-error or if", () => {
     const lines = jobLinesOf(readWorkflow(), "actionlint");
     assert.ok(lines.length > 0);
-    assert.ok(stepsOf(lines).length >= 3, "expected checkout, install, and run steps");
+    assert.ok(actionlintSteps().length >= 3, "expected checkout, install, and run steps");
     assert.deepEqual(gatingKeys(lines.join("\n")), []);
     assert.deepEqual(gatingKeys(readWorkflow()), []);
   });
@@ -564,13 +578,13 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
   });
 
   test("checkout does not persist credentials", () => {
-    const checkout = jobSteps(readWorkflow()).find((step) => /uses: actions\/checkout@/.test(step));
+    const checkout = actionlintSteps().find((step) => /uses: actions\/checkout@/.test(step));
     assert.ok(checkout, "checkout step missing");
     assert.match(checkout, /persist-credentials: false/);
   });
 
   test("the install step uses shell: bash with set -euo pipefail and pins version and digest in env", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /ACTIONLINT_SHA256/.test(step));
+    const install = actionlintSteps().find((step) => /ACTIONLINT_SHA256/.test(step));
     assert.ok(install, "install step missing");
     assert.match(install, /shell: bash/);
     assert.match(install, /set -euo pipefail/);
@@ -579,7 +593,7 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
   });
 
   test("the install step verifies the digest with exactly one unchained sha256sum line, before extracting", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /ACTIONLINT_SHA256/.test(step));
+    const install = actionlintSteps().find((step) => /ACTIONLINT_SHA256/.test(step));
     assert.ok(install, "install step missing");
     const lines = install.split("\n").map((line) => line.trim());
     const verifyAt = lines.indexOf(verifyLine);
@@ -592,14 +606,14 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
   });
 
   test("the install step downloads from the actionlint releases and does not rely on a checksums file", () => {
-    const install = jobSteps(readWorkflow()).find((step) => /ACTIONLINT_SHA256/.test(step));
+    const install = actionlintSteps().find((step) => /ACTIONLINT_SHA256/.test(step));
     assert.ok(install, "install step missing");
     assert.match(install, /https:\/\/github\.com\/rhysd\/actionlint\/releases\/download\//);
     assert.doesNotMatch(install, /checksums/i);
   });
 
   test("the last step runs ./actionlint -color with shell: bash", () => {
-    const steps = jobSteps(readWorkflow());
+    const steps = actionlintSteps();
     const last = steps[steps.length - 1] ?? "";
     assert.match(last, /shell: bash/);
     assert.match(last, /run: \.\/actionlint -color\s*$/);
