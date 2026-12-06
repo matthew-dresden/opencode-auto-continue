@@ -4,7 +4,7 @@
 // These are plain file assertions (no mocks): each test reads the real files in
 // the working tree, so deleting or weakening a control fails here.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -34,7 +34,11 @@ const guardedPaths = [
 const fillInLabels = ["Head sha:", "CI run (exact head):", "Panel started:", "Judge session ids:"];
 const judges = ["code", "test", "doc", "security", "changes-manifest"];
 
-/** Every job or check name the workflows in this repository report on a pull request, by workflow file. */
+/**
+ * Every job or check name documented as reported on a pull request, by workflow file.
+ * The "reported checks match the workflows" tests assert this list equals what the workflow
+ * files define, so it cannot drift from reality.
+ */
 const reportedChecks = [
   { check: "pr-title", file: "ci.yml" },
   { check: "lint", file: "ci.yml" },
@@ -111,6 +115,39 @@ function jobSteps(workflow) {
     .slice(stepsAt)
     .split(/^ {6}- /m)
     .slice(1);
+}
+
+/** Workflow files in this repository. */
+function workflowFiles() {
+  return readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort();
+}
+
+/** True when the workflow's top-level `on:` block has a pull_request trigger. */
+function triggersOnPullRequest(workflow) {
+  return topLevelBlock(workflow, "on").some((line) => /^ {2}pull_request:/.test(line));
+}
+
+/** Job display names (job `name:` else job id) of a workflow, in file order. */
+function jobDisplayNames(workflow) {
+  const names = [];
+  let at = -1;
+  for (const line of topLevelBlock(workflow, "jobs")) {
+    const job = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (job) {
+      names.push(job[1]);
+      at = names.length - 1;
+      continue;
+    }
+    const explicit = /^ {4}name:\s*(.+?)\s*$/.exec(line);
+    if (explicit && at !== -1) names[at] = explicit[1];
+  }
+  return names;
+}
+
+/** Converts a shell glob made of literal text and `*` into an anchored RegExp. */
+function globToRegExp(glob) {
+  const escaped = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+  return new RegExp(`^${escaped}$`);
 }
 
 describe("CODEOWNERS routes every path, and the guarded baseline paths explicitly, to the owner", () => {
@@ -262,6 +299,13 @@ describe("README documents the repository controls without overstating them", ()
     });
   }
 
+  test("says the list covers only this repository's workflows and that some checks are skipped by design", () => {
+    const text = readmeSection();
+    assert.match(text, /covers only checks defined in this repository's workflows/);
+    assert.match(text, /some are skipped by design \(draft pull requests, Dependabot or release-bot authors\)/);
+    assert.match(text, /not every check runs on every pull request/);
+  });
+
   test("says which checks are required, and whether a verdict approval is enforced, is configured in branch protection settings", () => {
     assert.ok(
       readmeSection().includes(
@@ -271,23 +315,72 @@ describe("README documents the repository controls without overstating them", ()
   });
 });
 
-describe("every reported check name exists in the workflow that is said to report it", () => {
-  const jobNames = (file) => {
-    const names = new Set();
-    for (const line of topLevelBlock(readFileSync(path.join(workflowDir, file), "utf8"), "jobs")) {
-      const job = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
-      if (job) names.add(job[1]);
-      const explicit = /^ {4}name:\s*(.+?)\s*$/.exec(line);
-      if (explicit) names.add(explicit[1]);
-    }
-    return names;
-  };
+describe("reported checks match the checks the workflows actually define", () => {
+  const readWorkflowFile = (file) => readFileSync(path.join(workflowDir, file), "utf8");
+  const derived = () =>
+    workflowFiles()
+      .filter((file) => triggersOnPullRequest(readWorkflowFile(file)))
+      .flatMap((file) => jobDisplayNames(readWorkflowFile(file)).map((check) => ({ check, file })));
+  const key = ({ check, file }) => `${file}:${check}`;
+
+  test("the documented list equals the job names of every workflow that triggers on pull_request, no more and no fewer", () => {
+    assert.deepEqual(derived().map(key).sort(), reportedChecks.map(key).sort());
+  });
 
   for (const { check, file } of reportedChecks) {
     test(`${check} is a job id or job name in ${file}`, () => {
-      assert.ok(jobNames(file).has(check), `${file} has no job reporting "${check}"`);
+      assert.ok(jobDisplayNames(readWorkflowFile(file)).includes(check), `${file} has no job reporting "${check}"`);
     });
   }
+
+  test("the README lists every derived check name and names the workflow file it comes from", () => {
+    const readme = section(readFileSync(readmePath, "utf8"), "Repository controls");
+    assert.ok(derived().length > 0);
+    for (const { check, file } of derived()) {
+      assert.ok(readme.includes(`\`${check}\``), `README does not list ${check}`);
+      assert.ok(readme.includes(`.github/workflows/${file}`), `README does not name ${file}`);
+    }
+  });
+
+  test("workflows that do not trigger on pull_request are not documented as reporting on pull requests", () => {
+    const documentedFiles = new Set(reportedChecks.map(({ file }) => file));
+    for (const file of workflowFiles()) {
+      if (!triggersOnPullRequest(readWorkflowFile(file))) {
+        assert.ok(!documentedFiles.has(file), `${file} does not trigger on pull_request`);
+      }
+    }
+  });
+});
+
+describe("CI actually runs this test file", () => {
+  const ciSteps = () => readFileSync(path.join(workflowDir, "ci.yml"), "utf8");
+  const thisTest = "tests/repo-controls.test.mjs";
+
+  /** The glob operand of the `node --test` command in ci.yml. */
+  const nodeTestPattern = () => {
+    const match = /^\s*run: node --test (\S+)\s*$/m.exec(ciSteps());
+    assert.ok(match, "ci.yml has no `run: node --test <pattern>` step");
+    return match[1];
+  };
+
+  test("this test file exists at the path the pattern is matched against", () => {
+    assert.equal(existsSync(path.join(repoRoot, thisTest)), true);
+  });
+
+  test("the ci.yml `node --test` pattern covers tests/repo-controls.test.mjs", () => {
+    assert.match(thisTest, globToRegExp(nodeTestPattern()));
+  });
+
+  test("the ci.yml lint step's node --check glob covers tests/repo-controls.test.mjs", () => {
+    const match = /for f in (\S+); do node --check "\$f"; done/.exec(ciSteps());
+    assert.ok(match, "ci.yml has no `for f in <glob>; do node --check` step");
+    assert.match(thisTest, globToRegExp(match[1]));
+  });
+
+  test("the pattern does not match unrelated paths, so the assertion above can fail", () => {
+    assert.doesNotMatch("tests/repo-controls.test.ts", globToRegExp(nodeTestPattern()));
+    assert.doesNotMatch("scripts/repo-controls.test.mjs", globToRegExp(nodeTestPattern()));
+  });
 });
 
 describe("actionlint workflow reports on every pull request and runs a pinned, verified tool", () => {
@@ -324,6 +417,11 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
       code(topLevelBlock(workflow, "permissions")).map((line) => line.trim()),
       ["contents: read"],
     );
+  });
+
+  test("the actionlint job body has no job-level permissions key", () => {
+    const jobLines = topLevelBlock(readWorkflow(), "jobs");
+    assert.equal(jobLines.filter((line) => /^ {4}permissions:/.test(line)).length, 0);
   });
 
   test("has exactly one job with id actionlint, with no name and no if", () => {
