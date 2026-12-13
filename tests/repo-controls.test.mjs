@@ -51,6 +51,7 @@ const reportedChecks = [
   { check: "actionlint", file: "actionlint.yml" },
   { check: "enable-automerge", file: "automerge.yml" },
   { check: "dependabot-auto-merge", file: "dependabot-auto-merge.yml" },
+  { check: "verdict-gate", file: "verdict-gate.yml" },
 ];
 
 /** SHA-256 of the pinned actionlint v1.7.12 linux_amd64 release tarball. */
