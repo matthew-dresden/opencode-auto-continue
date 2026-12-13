@@ -51,6 +51,7 @@ const reportedChecks = [
   { check: "actionlint", file: "actionlint.yml" },
   { check: "enable-automerge", file: "automerge.yml" },
   { check: "dependabot-auto-merge", file: "dependabot-auto-merge.yml" },
+  { check: "verdict-gate", file: "verdict-gate.yml" },
 ];
 
 /** SHA-256 of the pinned actionlint v1.7.12 linux_amd64 release tarball. */
@@ -148,7 +149,7 @@ function workflowFiles() {
 
 /** True when the workflow's top-level `on:` block has a pull_request trigger. */
 function triggersOnPullRequest(workflow) {
-  return topLevelBlock(workflow, "on").some((line) => /^ {2}pull_request:/.test(line));
+  return topLevelBlock(workflow, "on").some((line) => /^ {2}pull_request(?:_target)?:/.test(line));
 }
 
 /** Job display names (job `name:` else job id) of a workflow, in file order. */
@@ -617,5 +618,29 @@ describe("actionlint workflow reports on every pull request and runs a pinned, v
     const last = steps[steps.length - 1] ?? "";
     assert.match(last, /shell: bash/);
     assert.match(last, /run: \.\/actionlint -color\s*$/);
+  });
+});
+
+describe("the verdict gate's required-checks input mirrors the emitted checks", () => {
+  test("the gate requires exactly the emitted checks minus the documented exclusions", () => {
+    const text = readWorkflowFile("verdict-gate.yml");
+    const match = /^ *required-checks: "([^"]+)"/m.exec(text);
+    assert.ok(match, "verdict-gate.yml carries a quoted required-checks input");
+    const gate = match[1].split(",").map((name) => name.trim()).filter((name) => name !== "");
+    const emitted = new Set(
+      workflowFiles()
+        .filter((file) => triggersOnPullRequest(readWorkflowFile(file)))
+        .flatMap((file) => jobDisplayNames(readWorkflowFile(file))),
+    );
+    // The gate cannot attest itself (its own run is in flight while it runs);
+    // version-immutability is skipped by design for release-bot PRs; the
+    // automerge enablement checks are not branch-protection required.
+    const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"]);
+    const expected = [...emitted].filter((name) => !exclusions.has(name)).sort();
+    assert.deepEqual([...gate].sort(), expected);
+  });
+
+  test("comment re-runs stay guarded to pull-request comments", () => {
+    assert.ok(readWorkflowFile("verdict-gate.yml").includes("github.event.issue.pull_request != null"), "the issue_comment guard must stay in the job's if");
   });
 });
