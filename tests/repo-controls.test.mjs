@@ -149,7 +149,7 @@ function workflowFiles() {
 
 /** True when the workflow's top-level `on:` block has a pull_request trigger. */
 function triggersOnPullRequest(workflow) {
-  return topLevelBlock(workflow, "on").some((line) => /^ {2}pull_request:/.test(line));
+  return topLevelBlock(workflow, "on").some((line) => /^ {2}pull_request(?:_target)?:/.test(line));
 }
 
 /** Job display names (job `name:` else job id) of a workflow, in file order. */
