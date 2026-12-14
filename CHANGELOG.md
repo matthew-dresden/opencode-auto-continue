@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.0] - 2026-12-14
+
+### Maintenance
+
+- the disarm mutation rides gh's typed field (-F), not the raw field (-f) (#23)
+
 ## [1.4.0] - 2026-12-13
 
 ### Maintenance
