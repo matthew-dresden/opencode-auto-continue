@@ -137,8 +137,9 @@ never silently swallowed, and never rethrown into the subscription drain loop
   requests. The caller passes the existing `GH_APP_ID`/`GH_APP_PRIVATE_KEY`
   repo secrets as the named `app-id`/`app-private-key` workflow-call secrets
   (never `secrets: inherit`); `tests/release-caller.test.mjs` pins the
-  kit-pin/kit-ref equality. The canary-gated publish job moved here verbatim
-  from tag-release.yml and stays structurally dead: it requires a manual
+  kit-pin/kit-ref equality. The canary-gated publish job moved here from
+  tag-release.yml (only the job reference and the action pinning changed) and
+  stays structurally dead: it requires a manual
   `workflow_dispatch` AND the `REGISTRY_READY` repository variable, which is
   intentionally unset.
 - `.github/workflows/automerge.yml` — enables squash auto-merge on pull
