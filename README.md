@@ -124,10 +124,22 @@ never silently swallowed, and never rethrown into the subscription drain loop
 - `.github/workflows/actionlint.yml` — `actionlint` lints every workflow file with
   a pinned, digest-verified actionlint release. It runs on every pull request with
   no path filter, so its check always reports.
-- `.github/workflows/main-validation.yml` — on push to main: full validation,
-  then an automated release PR that bumps package.json and CHANGELOG.md.
-- `.github/workflows/tag-release.yml` — tags release commits and creates the
-  GitHub Release. The publish job is structurally dead: it requires a manual
+- `.github/workflows/main-validation.yml` — on push to main: full validation
+  (`skip-check` flags a release commit; `validate` reruns the gates on every
+  other push).
+- `.github/workflows/release.yml` — the release flow: a SHA-pinned caller of
+  the shared release kit's reusable workflow
+  (`matthew-dresden/opencode-release-kit`, AzDO #2962). Every push of
+  conventional commits to main opens or refreshes the `chore(release): vX.Y.Z`
+  pull request (the bumped package.json and the generated changelog ride the
+  release branch); the release PR's merge tags `vX.Y.Z` (immutable) and
+  publishes the GitHub release with notes generated from the merged pull
+  requests. The caller passes the existing `GH_APP_ID`/`GH_APP_PRIVATE_KEY`
+  repo secrets as the named `app-id`/`app-private-key` workflow-call secrets
+  (never `secrets: inherit`); `tests/release-caller.test.mjs` pins the
+  kit-pin/kit-ref equality. The canary-gated publish job moved here from
+  tag-release.yml (only the job reference and the action pinning changed) and
+  stays structurally dead: it requires a manual
   `workflow_dispatch` AND the `REGISTRY_READY` repository variable, which is
   intentionally unset.
 - `.github/workflows/automerge.yml` — enables squash auto-merge on pull
