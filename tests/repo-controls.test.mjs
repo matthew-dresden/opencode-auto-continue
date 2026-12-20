@@ -640,7 +640,10 @@ describe("the verdict gate's required-checks input mirrors the emitted checks", 
     assert.deepEqual([...gate].sort(), expected);
   });
 
-  test("comment re-runs stay guarded to pull-request comments", () => {
-    assert.ok(readWorkflowFile("verdict-gate.yml").includes("github.event.issue.pull_request != null"), "the issue_comment guard must stay in the job's if");
+  test("the gate never skips: sole pull_request trigger with the labeled type, no issue_comment re-run, no job-level if", () => {
+    const text = readWorkflowFile("verdict-gate.yml");
+    assert.match(text, /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, labeled\]$/m, "the sole pull_request trigger with the labeled green-flip type is missing");
+    assert.doesNotMatch(text, /^ {2}issue_comment:/m, "the privileged issue_comment re-run is retired by the trigger redesign");
+    assert.doesNotMatch(text, /^ {4}if:/m, "the gate never skips: a job-level if would report Success while skipped");
   });
 });
