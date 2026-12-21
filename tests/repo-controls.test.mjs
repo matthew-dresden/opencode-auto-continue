@@ -635,15 +635,24 @@ describe("the verdict gate's required-checks input mirrors the emitted checks", 
     // The gate cannot attest itself (its own run is in flight while it runs);
     // version-immutability is skipped by design for release-bot PRs; the
     // automerge enablement checks are not branch-protection required. The
-    // CodeQL default-setup contexts are platform-emitted, not emitted by any
+    // Analyze (...) contexts are platform-emitted, not emitted by any
     // workflow file, and are declared in the codeqlRequiredChecks constant.
     const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"]);
     // CodeQL default setup emits these check runs from the platform's
-    // configuration, not from a workflow file; main's branch protection requires
-    // them, so the gate's verdict must attest them too.
-    const codeqlRequiredChecks = ["Analyze (actions)", "Analyze (javascript-typescript)", "Analyze (python)", "CodeQL"];
+    // configuration, not from a workflow file; main's branch protection
+    // requires them, so the gate's verdict must attest them too. The CodeQL
+    // summary check stays out: it concludes neutral on some release-bot pull
+    // requests and on every Dependabot pull request, and the gate action
+    // refuses every conclusion but success.
+    const codeqlRequiredChecks = ["Analyze (actions)", "Analyze (javascript-typescript)", "Analyze (python)"];
     const expected = [...[...emitted].filter((name) => !exclusions.has(name)), ...codeqlRequiredChecks].sort();
     assert.deepEqual([...gate].sort(), expected);
+    // The three by-construction exclusions must stay out of the input:
+    // the gate cannot attest its own run, and it refuses skipped and
+    // neutral conclusions that branch protection counts as passing.
+    for (const name of ["verdict-gate", "version-immutability", "CodeQL"]) {
+      assert.ok(!gate.includes(name), `the gate must not list ${name}`);
+    }
   });
 
   test("the gate never skips: sole pull_request trigger with the labeled type, no issue_comment re-run, no job-level if", () => {
