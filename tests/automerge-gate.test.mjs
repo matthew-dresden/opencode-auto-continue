@@ -533,10 +533,17 @@ describe("the Dependabot Auto-merge workflow rides pull_request behind the depen
     assert.match(code(), /!github\.event\.pull_request\.draft|github\.event\.pull_request\.draft == false/)
   })
 
-  test("mints an app token instead of acting on the Dependabot read-only GITHUB_TOKEN", () => {
+  test("raises the Dependabot read-only token through the permissions block", () => {
     const text = code()
-    assert.match(text, /uses: actions\/create-github-app-token@/)
-    assert.match(text, /GH_TOKEN: \$\{\{ steps\.app-token\.outputs\.token \}\}/)
+    assert.match(text, /^permissions:\n {2}contents: write\n {2}pull-requests: write\n(?=\S|\n|$)/m)
+  })
+
+  test("mints no App token and reads no secret other than the workflow GITHUB_TOKEN", () => {
+    const text = code()
+    assert.doesNotMatch(text, /create-github-app-token/, "an App mint reads secrets that are empty on a Dependabot-triggered run")
+    assert.doesNotMatch(text, /app-token/, "no App-token step may feed a command")
+    const secretRefs = [...new Set([...text.matchAll(/secrets\.[A-Za-z_][A-Za-z0-9_]*/g)].map((match) => match[0]))]
+    assert.deepEqual(secretRefs, ["secrets.GITHUB_TOKEN"])
   })
 
   test("the arming-state read quotes its jq expression (the arming-blocker fix)", () => {
