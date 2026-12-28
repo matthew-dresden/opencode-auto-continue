@@ -127,4 +127,26 @@ describe("the automerge plane's release emission (the dispatch emitter)", () => 
     assert.match(emissionJob, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/)
     assert.ok(!/GH_APP/.test(emissionJob), "no App secret may appear on the emission job")
   })
+
+  it("the emission job's job-level permissions are exactly contents: write - stripping or widening the block fails here", () => {
+    // The dispatch POST needs contents: write and nothing more: the
+    // job-level block replaces the inherited set, so the workflow-level
+    // pull-requests: write must never reach this job. The whole block is
+    // anchored (one permission line, contents: write, immediately followed
+    // by the job's if), so a deletion - the block gone and the inherited
+    // pair flowing back in - or a widening - any second permission line -
+    // fails this row instead of passing silently.
+    const emissionJob = automerge.slice(automerge.indexOf("  emit-release-dispatch:"))
+    assert.match(
+      emissionJob,
+      /^    permissions:\n      contents: write\n    if:/m,
+      "the emission job must declare a job-level permissions block granting exactly contents: write",
+    )
+    const block = /^    permissions:\n((?:      [^\n]+\n)+)/m.exec(emissionJob)?.[1] ?? ""
+    assert.deepEqual(
+      block.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
+      ["contents: write"],
+      "no permission other than contents: write may appear on the emission job",
+    )
+  })
 })
