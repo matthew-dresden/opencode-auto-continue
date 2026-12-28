@@ -53,6 +53,7 @@ const reportedChecks = [
   { check: "actionlint", file: "actionlint.yml" },
   { check: "enable-automerge", file: "automerge.yml" },
   { check: "dependabot-auto-merge", file: "dependabot-auto-merge.yml" },
+  { check: "emit-release-dispatch", file: "dependabot-auto-merge.yml" },
   { check: "verdict-gate", file: "verdict-gate.yml" },
 ];
 
@@ -636,10 +637,14 @@ describe("the verdict gate's required-checks input mirrors the emitted checks mi
     );
     // The gate cannot attest itself (its own run is in flight while it runs);
     // version-immutability is skipped by design for release-bot PRs; the
-    // automerge enablement checks are not branch-protection required. The
-    // Analyze (...) contexts are platform-emitted, not emitted by any
-    // workflow file, and are declared in the codeqlRequiredChecks constant.
-    const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate"]);
+    // automerge enablement checks are not branch-protection required; the
+    // release emission (AzDO #3249) acts only on a closed+merged Dependabot
+    // pull request, so it is skipped on every open pull request - and the
+    // gate refuses every conclusion but success, so a skipped conclusion
+    // must never be required. The Analyze (...) contexts are platform-emitted,
+    // not emitted by any workflow file, and are declared in the
+    // codeqlRequiredChecks constant.
+    const exclusions = new Set(["version-immutability", "enable-automerge", "dependabot-auto-merge", "verdict-gate", "emit-release-dispatch"]);
     // CodeQL default setup emits these check runs from the platform's
     // configuration, not from a workflow file; main's branch protection
     // requires them, so the gate's verdict must attest them too. The CodeQL
